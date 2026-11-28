@@ -84,6 +84,46 @@ func envelope(t *testing.T, k *ecdsa.PrivateKey, payload, payloadType string) st
 	return string(dsseEnv)
 }
 
+// TestV001Entry_RejectsMultiSignatureEnvelope ensures the single-key v0.0.1
+// schema does not silently retain only one signature from a multi-signature
+// envelope.
+func TestV001Entry_RejectsMultiSignatureEnvelope(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
+
+	envelopeJSON := envelope(t, key, "hellothispayloadisvalid", in_toto.PayloadType)
+	env := dsse.Envelope{}
+	if err := json.Unmarshal([]byte(envelopeJSON), &env); err != nil {
+		t.Fatal(err)
+	}
+	env.Signatures = append(env.Signatures, env.Signatures[0])
+	multiSigEnvelope, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entry := &models.Intoto{
+		APIVersion: conv.Pointer("0.0.1"),
+		Spec: &models.IntotoV001Schema{
+			PublicKey: p(pubPEM),
+			Content: &models.IntotoV001SchemaContent{
+				Envelope: string(multiSigEnvelope),
+			},
+		},
+	}
+	v := &V001Entry{}
+	if err := v.Unmarshal(entry); err == nil {
+		t.Fatal("expected multi-signature envelope to be rejected by intoto v0.0.1")
+	}
+}
+
 func TestV001Entry_Unmarshal(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

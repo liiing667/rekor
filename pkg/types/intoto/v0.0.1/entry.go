@@ -344,6 +344,15 @@ func (v *V001Entry) validate() error {
 		return err
 	}
 
+	// The v0.0.1 schema stores a single public key and therefore cannot
+	// faithfully persist more than one signature. Reject multi-signature
+	// envelopes here so admission never accepts a signature set that
+	// canonicalization and re-open verification cannot reproduce; callers
+	// should use v0.0.2, which records every signature and verifier.
+	if len(v.env.Signatures) > 1 {
+		return fmt.Errorf("intoto v0.0.1 supports a single signature, found %d; use intoto v0.0.2 for multi-signature envelopes", len(v.env.Signatures))
+	}
+
 	attBytes, err := base64.StdEncoding.DecodeString(v.env.Payload)
 	if err != nil {
 		return err

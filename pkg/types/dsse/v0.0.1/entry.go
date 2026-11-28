@@ -79,6 +79,25 @@ type indexKeyExtract struct {
 	} `json:"predicate"`
 }
 
+// validateSignatureSet ensures every signature has both the signature bytes and
+// the verifier needed to reconstruct it when the leaf is read back from the
+// log. This keeps admission, canonicalization, and re-open verification on the
+// same complete signature set.
+func validateSignatureSet(sigs []*models.DSSEV001SchemaSignaturesItems0) error {
+	if len(sigs) == 0 {
+		return errors.New("missing signatures")
+	}
+	for _, s := range sigs {
+		if s == nil || s.Signature == nil || len(*s.Signature) == 0 {
+			return errors.New("missing or malformed signature")
+		}
+		if s.Verifier == nil || len(*s.Verifier) == 0 {
+			return errors.New("missing or malformed verifier")
+		}
+	}
+	return nil
+}
+
 func (v V001Entry) APIVersion() string {
 	return APIVERSION
 }
@@ -264,6 +283,9 @@ func (v *V001Entry) Unmarshal(pe models.ProposedEntry) error {
 		if dsseObj.EnvelopeHash == nil || dsseObj.PayloadHash == nil || len(dsseObj.Signatures) == 0 {
 			return errors.New("either proposedContent or envelopeHash, payloadHash, and signatures must be present")
 		}
+		if err := validateSignatureSet(dsseObj.Signatures); err != nil {
+			return err
+		}
 		v.DSSEObj = *dsseObj
 		return nil
 	}
@@ -391,10 +413,8 @@ func (v *V001Entry) Canonicalize(_ context.Context) ([]byte, error) {
 		ProposedContent: nil, // this is explicitly done as we don't want to canonicalize the envelope
 	}
 
-	for _, s := range canonicalEntry.Signatures {
-		if s == nil || s.Signature == nil {
-			return nil, errors.New("canonical entry missing required signature")
-		}
+	if err := validateSignatureSet(canonicalEntry.Signatures); err != nil {
+		return nil, err
 	}
 
 	sort.Slice(canonicalEntry.Signatures, func(i, j int) bool {
@@ -533,15 +553,12 @@ func verifyEnvelope(allPubKeyBytes [][]byte, env *dsse.Envelope) (map[string]*x5
 }
 
 func (v V001Entry) Verifiers() ([]pkitypes.PublicKey, error) {
-	if len(v.DSSEObj.Signatures) == 0 {
-		return nil, errors.New("dsse v0.0.1 entry not initialized")
+	if err := validateSignatureSet(v.DSSEObj.Signatures); err != nil {
+		return nil, err
 	}
 
-	var keys []pkitypes.PublicKey
+	keys := make([]pkitypes.PublicKey, 0, len(v.DSSEObj.Signatures))
 	for _, s := range v.DSSEObj.Signatures {
-		if s == nil || s.Verifier == nil {
-			return nil, errors.New("dsse v0.0.1 entry not initialized")
-		}
 		key, err := x509.NewPublicKey(bytes.NewReader(*s.Verifier))
 		if err != nil {
 			return nil, err

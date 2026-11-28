@@ -416,6 +416,74 @@ func TestV001Entry_Unmarshal(t *testing.T) {
 	}
 }
 
+// TestV001Entry_MultiSignatureVerifiers verifies that all verifiers in a
+// multi-signature DSSE entry survive canonicalization and can be enumerated
+// when the leaf is re-opened.
+func TestV001Entry_MultiSignatureVerifiers(t *testing.T) {
+	key1, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key2, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPEM := func(key *ecdsa.PrivateKey) []byte {
+		der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	}
+
+	payload := []byte("hellothispayloadisvalid")
+	env := multiSignEnvelope(t, []*ecdsa.PrivateKey{key1, key2}, payload)
+	it := &models.DSSE{
+		APIVersion: new(APIVERSION),
+		Spec: &models.DSSEV001Schema{
+			ProposedContent: createRekorEnvelope(env, [][]byte{pubPEM(key1), pubPEM(key2)}),
+		},
+	}
+
+	assertVerifiers := func(stage string, entry *V001Entry) {
+		t.Helper()
+		verifiers, err := entry.Verifiers()
+		if err != nil {
+			t.Fatalf("%s: Verifiers() returned error: %v", stage, err)
+		}
+		if len(verifiers) != 2 {
+			t.Fatalf("%s: got %d verifiers, want 2", stage, len(verifiers))
+		}
+	}
+
+	entry := &V001Entry{}
+	if err := entry.Unmarshal(it); err != nil {
+		t.Fatalf("admitting multi-signature entry: %v", err)
+	}
+	assertVerifiers("admission", entry)
+
+	canonicalBytes, err := entry.Canonicalize(context.Background())
+	if err != nil {
+		t.Fatalf("canonicalizing multi-signature entry: %v", err)
+	}
+	pe, err := models.UnmarshalProposedEntry(bytes.NewReader(canonicalBytes), runtime.JSONConsumer())
+	if err != nil {
+		t.Fatalf("parsing canonical entry: %v", err)
+	}
+	reopened, err := types.UnmarshalEntry(pe)
+	if err != nil {
+		t.Fatalf("reopening canonical entry: %v", err)
+	}
+	reopenedEntry, ok := reopened.(*V001Entry)
+	if !ok {
+		t.Fatalf("reopened entry has type %T, want *V001Entry", reopened)
+	}
+	if got := len(reopenedEntry.DSSEObj.Signatures); got != 2 {
+		t.Fatalf("persisted leaf has %d signatures, want 2", got)
+	}
+	assertVerifiers("reopen", reopenedEntry)
+}
+
 // testSubject and testStatement mirror the JSON shape of an in-toto statement
 // so that marshalled test payloads match what clients actually submit.
 type testSubject struct {

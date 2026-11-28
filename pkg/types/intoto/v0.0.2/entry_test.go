@@ -411,6 +411,143 @@ func TestV002Entry_Unmarshal(t *testing.T) {
 	}
 }
 
+// TestV002Entry_MultiSignatureSetIsPreserved verifies that every signature in
+// a multi-signature attestation is admitted, persisted into the canonical leaf,
+// and returned by Verifiers() when that leaf is read back.
+func TestV002Entry_MultiSignatureSetIsPreserved(t *testing.T) {
+	key1, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key2, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPEM := func(key *ecdsa.PrivateKey) []byte {
+		der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	}
+
+	payload := []byte("hellothispayloadisvalid")
+	env := multiSignEnvelope(t, []*ecdsa.PrivateKey{key1, key2}, payload)
+	spec := &models.IntotoV002Schema{
+		Content: &models.IntotoV002SchemaContent{
+			Envelope: createRekorEnvelope(env, [][]byte{pubPEM(key1), pubPEM(key2)}),
+			Hash: &models.IntotoV002SchemaContentHash{
+				Algorithm: conv.Pointer(models.IntotoV002SchemaContentHashAlgorithmSha256),
+				Value:     new(envelopeHash(t, env)),
+			},
+		},
+	}
+	it := &models.Intoto{APIVersion: conv.Pointer(APIVERSION), Spec: spec}
+
+	assertVerifiers := func(stage string, entry *V002Entry) {
+		t.Helper()
+		verifiers, err := entry.Verifiers()
+		if err != nil {
+			t.Fatalf("%s: Verifiers() returned error: %v", stage, err)
+		}
+		if len(verifiers) != 2 {
+			t.Fatalf("%s: got %d verifiers, want 2", stage, len(verifiers))
+		}
+		seen := map[string]struct{}{}
+		for _, verifier := range verifiers {
+			canonical, err := verifier.CanonicalValue()
+			if err != nil {
+				t.Fatalf("%s: canonicalizing verifier: %v", stage, err)
+			}
+			seen[string(canonical)] = struct{}{}
+		}
+		if len(seen) != 2 {
+			t.Fatalf("%s: got %d unique verifiers, want 2", stage, len(seen))
+		}
+	}
+
+	entry := &V002Entry{}
+	if err := entry.Unmarshal(it); err != nil {
+		t.Fatalf("admitting multi-signature entry: %v", err)
+	}
+	if got := len(entry.IntotoObj.Content.Envelope.Signatures); got != 2 {
+		t.Fatalf("admitted %d signatures, want 2", got)
+	}
+	assertVerifiers("admission", entry)
+
+	canonicalBytes, err := entry.Canonicalize(context.Background())
+	if err != nil {
+		t.Fatalf("canonicalizing multi-signature entry: %v", err)
+	}
+	pe, err := models.UnmarshalProposedEntry(bytes.NewReader(canonicalBytes), runtime.JSONConsumer())
+	if err != nil {
+		t.Fatalf("parsing canonical entry: %v", err)
+	}
+	reopened, err := types.UnmarshalEntry(pe)
+	if err != nil {
+		t.Fatalf("reopening canonical entry: %v", err)
+	}
+	reopenedEntry, ok := reopened.(*V002Entry)
+	if !ok {
+		t.Fatalf("reopened entry has type %T, want *V002Entry", reopened)
+	}
+	if got := len(reopenedEntry.IntotoObj.Content.Envelope.Signatures); got != 2 {
+		t.Fatalf("persisted leaf has %d signatures, want 2", got)
+	}
+	assertVerifiers("reopen", reopenedEntry)
+}
+
+// TestV002Entry_RejectsIncompleteSignatureSet ensures a malformed signature
+// entry is rejected before a leaf is written and can never sneak into a
+// canonical entry.
+func TestV002Entry_RejectsIncompleteSignatureSet(t *testing.T) {
+	key1, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key2, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPEM := func(key *ecdsa.PrivateKey) []byte {
+		der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	}
+
+	payload := []byte("hellothispayloadisvalid")
+	env := multiSignEnvelope(t, []*ecdsa.PrivateKey{key1, key2}, payload)
+	spec := &models.IntotoV002Schema{
+		Content: &models.IntotoV002SchemaContent{
+			Envelope: createRekorEnvelope(env, [][]byte{pubPEM(key1), pubPEM(key2)}),
+			Hash: &models.IntotoV002SchemaContentHash{
+				Algorithm: conv.Pointer(models.IntotoV002SchemaContentHashAlgorithmSha256),
+				Value:     new(envelopeHash(t, env)),
+			},
+		},
+	}
+	spec.Content.Envelope.Signatures = append(spec.Content.Envelope.Signatures, nil)
+
+	entry := &V002Entry{}
+	if err := entry.Unmarshal(&models.Intoto{APIVersion: conv.Pointer(APIVERSION), Spec: spec}); err == nil {
+		t.Fatal("expected Unmarshal to reject a nil signature entry")
+	}
+
+	// Canonicalize must enforce the same invariant even if an entry was built
+	// without going through Unmarshal.
+	spec.Content.Envelope.Signatures = spec.Content.Envelope.Signatures[:len(spec.Content.Envelope.Signatures)-1]
+	valid := &V002Entry{}
+	if err := valid.Unmarshal(&models.Intoto{APIVersion: conv.Pointer(APIVERSION), Spec: spec}); err != nil {
+		t.Fatalf("admitting valid entry: %v", err)
+	}
+	valid.IntotoObj.Content.Envelope.Signatures = append(valid.IntotoObj.Content.Envelope.Signatures, nil)
+	if _, err := valid.Canonicalize(context.Background()); err == nil {
+		t.Fatal("expected Canonicalize to reject a nil signature entry")
+	}
+}
+
 // testSubject and testStatement mirror the JSON shape of an in-toto statement
 // so that marshalled test payloads match what clients actually submit.
 type testSubject struct {

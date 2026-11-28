@@ -27,7 +27,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/in-toto/in-toto-golang/in_toto"
@@ -300,6 +299,42 @@ func DecodeEntry(input any, output *models.IntotoV002Schema) error {
 	}
 }
 
+// validateSignature ensures a signature entry is complete enough to be
+// persisted and later re-opened. A nil entry, or one missing its signature or
+// public key, would otherwise be canonicalized into a leaf that Verifiers()
+// and IndexKeys() can no longer read back.
+func validateSignature(sig *models.IntotoV002SchemaContentEnvelopeSignaturesItems0) error {
+	if sig == nil {
+		return errors.New("missing signature entry")
+	}
+	if sig.Sig == nil || len(*sig.Sig) == 0 {
+		return errors.New("missing signature content")
+	}
+	if sig.PublicKey == nil || len(*sig.PublicKey) == 0 {
+		return errors.New("missing publicKey content")
+	}
+	return nil
+}
+
+// validateSignatures validates the complete signature set and returns it. The
+// returned slice is the single source of truth shared by admission
+// (Unmarshal), canonicalization (Canonicalize), and re-open verification
+// (Verifiers), so a multi-signature entry can never be admitted with one set
+// and persisted with another.
+func validateSignatures(sigs []*models.IntotoV002SchemaContentEnvelopeSignaturesItems0) ([]*models.IntotoV002SchemaContentEnvelopeSignaturesItems0, error) {
+	if len(sigs) == 0 {
+		return nil, errors.New("missing signatures")
+	}
+	validated := make([]*models.IntotoV002SchemaContentEnvelopeSignaturesItems0, 0, len(sigs))
+	for _, sig := range sigs {
+		if err := validateSignature(sig); err != nil {
+			return nil, err
+		}
+		validated = append(validated, sig)
+	}
+	return validated, nil
+}
+
 func (v *V002Entry) Unmarshal(pe models.ProposedEntry) error {
 	it, ok := pe.(*models.Intoto)
 	if !ok {
@@ -321,6 +356,12 @@ func (v *V002Entry) Unmarshal(pe models.ProposedEntry) error {
 	}
 
 	if string(v.IntotoObj.Content.Envelope.Payload) == "" {
+		// A committed entry persists the signature set without the payload,
+		// so there is nothing to re-verify here. Still validate the set so a
+		// malformed leaf cannot be surfaced as a partially usable entry.
+		if _, err := validateSignatures(v.IntotoObj.Content.Envelope.Signatures); err != nil {
+			return err
+		}
 		return nil
 	}
 
@@ -333,12 +374,17 @@ func (v *V002Entry) Unmarshal(pe models.ProposedEntry) error {
 		PayloadType: *v.IntotoObj.Content.Envelope.PayloadType,
 	}
 
-	allPubKeyBytes := make([][]byte, 0)
-	for i, sig := range v.IntotoObj.Content.Envelope.Signatures {
-		if sig == nil {
-			v.IntotoObj.Content.Envelope.Signatures = slices.Delete(v.IntotoObj.Content.Envelope.Signatures, i, i)
-			continue
-		}
+	signatures, err := validateSignatures(v.IntotoObj.Content.Envelope.Signatures)
+	if err != nil {
+		return err
+	}
+
+	// Replace the raw input with the validated set so canonicalization and
+	// re-open verification observe the exact signatures that were verified
+	// during admission.
+	v.IntotoObj.Content.Envelope.Signatures = signatures
+	allPubKeyBytes := make([][]byte, 0, len(signatures))
+	for _, sig := range signatures {
 		env.Signatures = append(env.Signatures, dsse.Signature{
 			KeyID: sig.Keyid,
 			Sig:   string(*sig.Sig),
@@ -388,15 +434,16 @@ func (v *V002Entry) Canonicalize(_ context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("error validating payload digest: %w", err)
 	}
 
-	if len(v.IntotoObj.Content.Envelope.Signatures) == 0 {
-		return nil, errors.New("missing signatures")
+	signatures, err := validateSignatures(v.IntotoObj.Content.Envelope.Signatures)
+	if err != nil {
+		return nil, err
 	}
 
 	canonicalEntry := models.IntotoV002Schema{
 		Content: &models.IntotoV002SchemaContent{
 			Envelope: &models.IntotoV002SchemaContentEnvelope{
 				PayloadType: v.IntotoObj.Content.Envelope.PayloadType,
-				Signatures:  v.IntotoObj.Content.Envelope.Signatures,
+				Signatures:  signatures,
 			},
 			Hash:        v.IntotoObj.Content.Hash,
 			PayloadHash: v.IntotoObj.Content.PayloadHash,
@@ -613,16 +660,13 @@ func (v V002Entry) Verifiers() ([]pkitypes.PublicKey, error) {
 		return nil, errors.New("intoto v0.0.2 entry not initialized")
 	}
 
-	sigs := v.IntotoObj.Content.Envelope.Signatures
-	if len(sigs) == 0 {
-		return nil, errors.New("no signatures found on intoto entry")
+	sigs, err := validateSignatures(v.IntotoObj.Content.Envelope.Signatures)
+	if err != nil {
+		return nil, err
 	}
 
-	var keys []pkitypes.PublicKey
-	for _, s := range v.IntotoObj.Content.Envelope.Signatures {
-		if s == nil || s.PublicKey == nil {
-			return nil, errors.New("malformed or missing signature")
-		}
+	keys := make([]pkitypes.PublicKey, 0, len(sigs))
+	for _, s := range sigs {
 		key, err := x509.NewPublicKey(bytes.NewReader(*s.PublicKey))
 		if err != nil {
 			return nil, err
@@ -654,19 +698,8 @@ func (v V002Entry) Insertable() (bool, error) {
 		return false, errors.New("missing payloadType content")
 	}
 
-	if len(v.IntotoObj.Content.Envelope.Signatures) == 0 {
-		return false, errors.New("missing signatures content")
-	}
-	for _, sig := range v.IntotoObj.Content.Envelope.Signatures {
-		if sig == nil {
-			return false, errors.New("missing signature entry")
-		}
-		if sig.Sig == nil || len(*sig.Sig) == 0 {
-			return false, errors.New("missing signature content")
-		}
-		if sig.PublicKey == nil || len(*sig.PublicKey) == 0 {
-			return false, errors.New("missing publicKey content")
-		}
+	if _, err := validateSignatures(v.IntotoObj.Content.Envelope.Signatures); err != nil {
+		return false, err
 	}
 
 	if v.env.Payload == "" || v.env.PayloadType == "" || len(v.env.Signatures) == 0 {
