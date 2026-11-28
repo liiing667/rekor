@@ -18,6 +18,7 @@ package state
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -27,8 +28,14 @@ import (
 type persistedState map[string]*util.SignedCheckpoint
 
 func Dump(key string, sth *util.SignedCheckpoint) error {
-	if sth.Size == 0 {
+	if sth == nil || sth.Size == 0 {
 		return errors.New("do not persist state for empty logs")
+	}
+	// Enforce stable boundaries on the signed checkpoint before it enters
+	// persistent state; a malformed checkpoint must not be reloaded as a
+	// trusted anchor after a restart.
+	if err := sth.Validate(); err != nil {
+		return fmt.Errorf("refusing to persist malformed checkpoint: %w", err)
 	}
 	rekorDir, err := getRekorDir()
 	if err != nil {
@@ -68,7 +75,16 @@ func loadStateFile() persistedState {
 
 func Load(key string) *util.SignedCheckpoint {
 	if state := loadStateFile(); state != nil {
-		return state[key]
+		sth := state[key]
+		if sth == nil {
+			return nil
+		}
+		// Never hand a malformed persisted checkpoint to the verifier; treat
+		// it as absent so consistency is re-anchored from a verified STH.
+		if err := sth.Validate(); err != nil {
+			return nil
+		}
+		return sth
 	}
 	return nil
 }

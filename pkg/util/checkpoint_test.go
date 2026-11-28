@@ -511,6 +511,74 @@ func TestUnmarshalSignedCheckpoint(t *testing.T) {
 	}
 }
 
+func TestSignedCheckpointValidate(t *testing.T) {
+	valid := SignedCheckpoint{}
+	if err := valid.UnmarshalText([]byte(validSignedNote)); err != nil {
+		t.Fatalf("failed to unmarshal valid signed checkpoint: %v", err)
+	}
+
+	tabName := valid
+	tabName.Signatures = []note.Signature{{Name: "na\tme", Hash: 1, Base64: "c2ln"}}
+
+	badB64 := valid
+	badB64.Signatures = []note.Signature{{Name: "name", Hash: 1, Base64: "not-b64"}}
+
+	emptyB64 := valid
+	emptyB64.Signatures = []note.Signature{{Name: "name", Hash: 1, Base64: ""}}
+
+	tamperedSize := valid
+	tamperedSize.Size++
+
+	tamperedHash := valid
+	tamperedHash.Hash = []byte("forged")
+
+	for _, test := range []struct {
+		desc    string
+		sc      *SignedCheckpoint
+		wantErr bool
+	}{
+		{
+			desc:    "valid signed checkpoint",
+			sc:      &valid,
+			wantErr: false,
+		}, {
+			desc:    "nil signed checkpoint",
+			sc:      nil,
+			wantErr: true,
+		}, {
+			desc:    "no signatures",
+			sc:      &SignedCheckpoint{Checkpoint: valid.Checkpoint},
+			wantErr: true,
+		}, {
+			desc:    "tab in signature name",
+			sc:      &tabName,
+			wantErr: true,
+		}, {
+			desc:    "invalid base64 signature body",
+			sc:      &badB64,
+			wantErr: true,
+		}, {
+			desc:    "empty signature body",
+			sc:      &emptyB64,
+			wantErr: true,
+		}, {
+			desc:    "struct size disagrees with signed note",
+			sc:      &tamperedSize,
+			wantErr: true,
+		}, {
+			desc:    "struct hash disagrees with signed note",
+			sc:      &tamperedHash,
+			wantErr: true,
+		},
+	} {
+		t.Run(test.desc, func(t *testing.T) {
+			if err := test.sc.Validate(); (err != nil) != test.wantErr {
+				t.Fatalf("Validate() = %v, wantErr: %v", err, test.wantErr)
+			}
+		})
+	}
+}
+
 func TestSignCheckpoint(t *testing.T) {
 	hostname := "rekor.localhost"
 	treeID := int64(123)

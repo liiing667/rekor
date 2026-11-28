@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/sigstore/sigstore/pkg/signature"
 	"github.com/sigstore/sigstore/pkg/signature/options"
@@ -159,6 +160,50 @@ func (r *SignedCheckpoint) UnmarshalText(data []byte) error {
 		return fmt.Errorf("unmarshalling checkpoint: %w", err)
 	}
 	*r = SignedCheckpoint{Checkpoint: c, SignedNote: s}
+	return nil
+}
+
+// Validate enforces stable boundaries on a SignedCheckpoint before it is
+// trusted or persisted (e.g. written to on-disk verifier state that is
+// reloaded after a restart).
+//
+// The checkpoint is only considered well-formed if:
+//   - it carries at least one signature, and every signature has a name free
+//     of whitespace (including tabs) and a base64 body that decodes to a
+//     non-empty byte string;
+//   - its textual form round-trips through the strict UnmarshalText parser,
+//     which bounds the checkpoint size line and rejects malformed signature
+//     lines;
+//   - the checkpoint fields parsed back out of the signed note text match the
+//     struct's Checkpoint fields, so the persisted struct cannot disagree
+//     with the signed payload it claims to represent.
+func (r *SignedCheckpoint) Validate() error {
+	if r == nil {
+		return errors.New("nil signed checkpoint")
+	}
+	if len(r.Signatures) == 0 {
+		return errors.New("signed checkpoint has no signatures")
+	}
+	for i, sig := range r.Signatures {
+		if sig.Name == "" || strings.IndexFunc(sig.Name, unicode.IsSpace) != -1 {
+			return fmt.Errorf("signature %d has invalid name", i)
+		}
+		sigBytes, err := base64.StdEncoding.DecodeString(sig.Base64)
+		if err != nil || len(sigBytes) == 0 {
+			return fmt.Errorf("signature %d has invalid body", i)
+		}
+	}
+	text, err := r.MarshalText()
+	if err != nil {
+		return fmt.Errorf("marshalling signed checkpoint: %w", err)
+	}
+	var reparsed SignedCheckpoint
+	if err := reparsed.UnmarshalText(text); err != nil {
+		return fmt.Errorf("signed checkpoint does not round-trip through strict parser: %w", err)
+	}
+	if reparsed.Origin != r.Origin || reparsed.Size != r.Size || !bytes.Equal(reparsed.Hash, r.Hash) {
+		return errors.New("signed checkpoint fields do not match signed note contents")
+	}
 	return nil
 }
 
