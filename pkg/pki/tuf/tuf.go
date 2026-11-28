@@ -49,6 +49,9 @@ type signedMeta struct {
 
 // NewSignature creates and validates a TUF signed manifest
 func NewSignature(r io.Reader) (*Signature, error) {
+	if r == nil {
+		return nil, errors.New("TUF signature reader cannot be nil")
+	}
 	b, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err
@@ -107,6 +110,9 @@ type PublicKey struct {
 
 // NewPublicKey implements the pki.PublicKey interface
 func NewPublicKey(r io.Reader) (*PublicKey, error) {
+	if r == nil {
+		return nil, errors.New("TUF public key reader cannot be nil")
+	}
 	rawRoot, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err

@@ -269,7 +269,11 @@ func (v *V001Entry) validate() (pkitypes.Signature, pkitypes.PublicKey, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := sigObj.Verify(nil, keyObj, options.WithDigest(decoded), options.WithCryptoSignerOpts(alg)); err != nil {
+	// hashedrekord only has the artifact digest, not the artifact itself. Pass
+	// an empty (but non-nil) reader: verifiers that honor WithDigest never read
+	// it, while verifiers that do read it fail validation instead of panicking
+	// on a nil io.Reader.
+	if err := sigObj.Verify(bytes.NewReader(nil), keyObj, options.WithDigest(decoded), options.WithCryptoSignerOpts(alg)); err != nil {
 		return nil, nil, &types.InputValidationError{Err: fmt.Errorf("verifying signature: %w", err)}
 	}
 

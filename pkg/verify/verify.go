@@ -186,6 +186,10 @@ func VerifySignedEntryTimestamp(ctx context.Context, e *models.LogEntryAnon, ver
 	if e.Verification.SignedEntryTimestamp == nil {
 		return errors.New("signature missing")
 	}
+	// The entry body and SET are already in memory at this point. Verify them
+	// with a stable lifecycle so a request context that was canceled after the
+	// entry was fully read does not reject a valid persisted entry.
+	ctx = context.WithoutCancel(ctx)
 
 	type bundle struct {
 		Body           any   `json:"body"`

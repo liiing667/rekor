@@ -16,6 +16,7 @@
 package pki
 
 import (
+	"errors"
 	"fmt"
 	"io"
 
@@ -118,9 +119,15 @@ func SupportedFormats() []string {
 }
 
 func (a ArtifactFactory) NewPublicKey(r io.Reader) (PublicKey, error) {
+	if r == nil {
+		return nil, errors.New("public key reader cannot be nil")
+	}
 	return a.impl.newPubKey(r)
 }
 
 func (a ArtifactFactory) NewSignature(r io.Reader) (Signature, error) {
+	if r == nil {
+		return nil, errors.New("signature reader cannot be nil")
+	}
 	return a.impl.newSignature(r)
 }

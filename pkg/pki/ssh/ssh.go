@@ -41,6 +41,9 @@ type Signature struct {
 
 // NewSignature creates and Validates an ssh signature object
 func NewSignature(r io.Reader) (*Signature, error) {
+	if r == nil {
+		return nil, errors.New("ssh signature reader cannot be nil")
+	}
 	b, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err
@@ -73,6 +76,9 @@ func (s Signature) Verify(r io.Reader, k any, _ ...sigsig.VerifyOption) error {
 	if !ok || key == nil {
 		return fmt.Errorf("invalid public key type for: %v", k)
 	}
+	if r == nil {
+		return errors.New("ssh signature verification requires a message reader")
+	}
 
 	ck, err := key.CanonicalValue()
 	if err != nil {
@@ -93,6 +99,9 @@ type PublicKey struct {
 
 // NewPublicKey implements the pki.PublicKey interface
 func NewPublicKey(r io.Reader) (*PublicKey, error) {
+	if r == nil {
+		return nil, errors.New("ssh public key reader cannot be nil")
+	}
 	// 64K seems generous as a limit for valid SSH keys
 	// we use http.MaxBytesReader and pass nil for ResponseWriter to reuse stdlib
 	// and not reimplement this; There is a proposal for this to be fixed in 1.20

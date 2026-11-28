@@ -21,6 +21,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"testing"
@@ -303,6 +306,60 @@ func TestUnspecifiedPKIFormat(t *testing.T) {
 	props.PKIFormat = "invalid_format"
 	if _, err := rek.CreateProposedEntry(context.Background(), APIVERSION, props); err == nil {
 		t.Errorf("invalid pki format should not create a valid entry")
+	}
+}
+
+func TestRekordCreateFromArtifactPropertiesCanceledContextStable(t *testing.T) {
+	sigBytes, err := os.ReadFile("../tests/test_file.sig")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBytes, err := os.ReadFile("../tests/test_public_key.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataBytes, err := os.ReadFile("../tests/test_file.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var server *httptest.Server
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Skipf("httptest server unavailable: %v", r)
+			}
+		}()
+		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(dataBytes)
+		}))
+	}()
+	defer server.Close()
+	artifactURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	props := types.ArtifactProperties{
+		ArtifactPath:   artifactURL,
+		SignatureBytes: sigBytes,
+		PublicKeyBytes: [][]byte{keyBytes},
+		PKIFormat:      "pgp",
+	}
+	pe, err := NewEntry().CreateFromArtifactProperties(ctx, props)
+	if err != nil {
+		t.Fatalf("create from artifact properties with canceled context: %v", err)
+	}
+
+	ei, err := types.UnmarshalEntry(pe)
+	if err != nil {
+		t.Fatalf("unmarshal proposed entry: %v", err)
+	}
+	if _, err := types.CanonicalizeEntry(ctx, ei); err != nil {
+		t.Fatalf("canonicalize with canceled context: %v", err)
 	}
 }
 

@@ -107,7 +107,13 @@ func logEntryFromLeaf(ctx context.Context, leaf *trillian.LogLeaf, signedLogRoot
 		IntegratedTime: new(leaf.IntegrateTimestamp.AsTime().Unix()),
 	}
 
-	signature, err := signEntry(ctx, logRange.Signer, logEntryAnon)
+	// The leaf and proof have already been read from the log. Finish building
+	// the response with a context that cannot be canceled by the caller, so a
+	// valid persisted entry is not reported as a failure just because the
+	// request context was canceled after the read completed.
+	responseCtx := context.WithoutCancel(ctx)
+
+	signature, err := signEntry(responseCtx, logRange.Signer, logEntryAnon)
 	if err != nil {
 		return nil, fmt.Errorf("signing entry error: %w", err)
 	}
@@ -118,7 +124,7 @@ func logEntryFromLeaf(ctx context.Context, leaf *trillian.LogLeaf, signedLogRoot
 	if ok {
 		sc = val
 	} else {
-		scBytes, err := util.CreateAndSignCheckpoint(ctx, checkpointHostname, tid, root.TreeSize, root.RootHash, logRange.Signer)
+		scBytes, err := util.CreateAndSignCheckpoint(responseCtx, checkpointHostname, tid, root.TreeSize, root.RootHash, logRange.Signer)
 		if err != nil {
 			return nil, err
 		}
@@ -362,13 +368,19 @@ func createLogEntry(params entries.CreateLogEntryParams) (models.LogEntry, middl
 		}
 		return nil, handleRekorAPIError(params, http.StatusInternalServerError, err, failedToGenerateCanonicalEntry)
 	}
+	// The input structure and canonical form have been validated. From this
+	// point on the operation is about persisting and verifying a durable
+	// artifact, so use a lifecycle that retains request values but is not
+	// canceled when the client disconnects. A fully read, valid artifact must
+	// not be rejected merely because the request context was canceled.
+	persistCtx := context.WithoutCancel(ctx)
 
 	tc, err := api.trillianClientManager.GetClient(api.ActiveTreeID())
 	if err != nil {
 		return nil, handleRekorAPIError(params, http.StatusInternalServerError, err, trillianUnexpectedResult)
 	}
 
-	resp := tc.AddLeaf(ctx, leaf)
+	resp := tc.AddLeaf(persistCtx, leaf)
 	// this represents overall GRPC response state (not the results of insertion into the log)
 	if resp.Status != codes.OK {
 		return nil, handleRekorAPIError(params, http.StatusInternalServerError, fmt.Errorf("grpc error: %w", resp.Err), trillianUnexpectedResult)
@@ -419,27 +431,27 @@ func createLogEntry(params entries.CreateLogEntryParams) (models.LogEntry, middl
 		IntegratedTime: new(queuedLeaf.IntegrateTimestamp.AsTime().Unix()),
 	}
 
-	indexAcceptedEntry(ctx, entry, entryID)
+	indexAcceptedEntry(persistCtx, entry, entryID)
 
 	if viper.GetBool("enable_attestation_storage") {
 		if entryWithAtt, ok := entry.(types.EntryWithAttestationImpl); ok {
 			attKey, attVal := entryWithAtt.AttestationKeyValue()
 			if attVal != nil {
 				go func() {
-					if err := storeAttestation(context.WithoutCancel(ctx), attKey, attVal); err != nil {
+					if err := storeAttestation(persistCtx, attKey, attVal); err != nil {
 						// entryIDstruct.UUID
-						log.ContextLogger(ctx).Debugf("error storing attestation: %s", err)
+						log.ContextLogger(persistCtx).Debugf("error storing attestation: %s", err)
 					} else {
-						log.ContextLogger(ctx).Debugf("stored attestation for uuid %s with filename %s", entryIDstruct.UUID, attKey)
+						log.ContextLogger(persistCtx).Debugf("stored attestation for uuid %s with filename %s", entryIDstruct.UUID, attKey)
 					}
 				}()
 			} else {
-				log.ContextLogger(ctx).Infof("no attestation returned for %s", uuid)
+				log.ContextLogger(persistCtx).Infof("no attestation returned for %s", uuid)
 			}
 		}
 	}
 
-	signature, err := signEntry(ctx, api.logRanges.GetActive().Signer, logEntryAnon)
+	signature, err := signEntry(persistCtx, api.logRanges.GetActive().Signer, logEntryAnon)
 	if err != nil {
 		return nil, handleRekorAPIError(params, http.StatusInternalServerError, fmt.Errorf("signing entry error: %w", err), signingError)
 	}
@@ -453,7 +465,7 @@ func createLogEntry(params entries.CreateLogEntryParams) (models.LogEntry, middl
 		hashes = append(hashes, hex.EncodeToString(hash))
 	}
 
-	scBytes, err := util.CreateAndSignCheckpoint(ctx, api.checkpointHostname, api.ActiveTreeID(), root.TreeSize, root.RootHash, api.logRanges.GetActive().Signer)
+	scBytes, err := util.CreateAndSignCheckpoint(persistCtx, api.checkpointHostname, api.ActiveTreeID(), root.TreeSize, root.RootHash, api.logRanges.GetActive().Signer)
 	if err != nil {
 		return nil, handleRekorAPIError(params, http.StatusInternalServerError, err, sthGenerateError)
 	}
@@ -481,7 +493,7 @@ func createLogEntry(params entries.CreateLogEntryParams) (models.LogEntry, middl
 			verifiers, err := entry.Verifiers()
 			if err != nil {
 				incPublishEvent(newentry.Name, "", false)
-				log.ContextLogger(ctx).Errorf("Could not get verifiers for log entry %s: %v", entryID, err)
+				log.ContextLogger(persistCtx).Errorf("Could not get verifiers for log entry %s: %v", entryID, err)
 				return
 			}
 			var subjects []string
@@ -492,20 +504,20 @@ func createLogEntry(params entries.CreateLogEntryParams) (models.LogEntry, middl
 			pbEntry, err := tle.GenerateTransparencyLogEntry(logEntryAnon)
 			if err != nil {
 				incPublishEvent(newentry.Name, "", false)
-				log.ContextLogger(ctx).Error(err)
+				log.ContextLogger(persistCtx).Error(err)
 				return
 			}
 			event, err := newentry.New(entryID, pbEntry, subjects)
 			if err != nil {
 				incPublishEvent(newentry.Name, "", false)
-				log.ContextLogger(ctx).Error(err)
+				log.ContextLogger(persistCtx).Error(err)
 				return
 			}
 			if api.publishEventsProtobuf {
-				go publishEvent(ctx, api.newEntryPublisher, event, events.ContentTypeProtobuf)
+				go publishEvent(persistCtx, api.newEntryPublisher, event, events.ContentTypeProtobuf)
 			}
 			if api.publishEventsJSON {
-				go publishEvent(ctx, api.newEntryPublisher, event, events.ContentTypeJSON)
+				go publishEvent(persistCtx, api.newEntryPublisher, event, events.ContentTypeJSON)
 			}
 		}()
 	}

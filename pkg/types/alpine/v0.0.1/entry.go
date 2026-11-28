@@ -319,7 +319,7 @@ func (v V001Entry) CreateFromArtifactProperties(ctx context.Context, props types
 			return nil, errors.New("path to artifact file must be specified")
 		}
 		if props.ArtifactPath.IsAbs() {
-			artifactReader, err = util.FileOrURLReadCloser(ctx, props.ArtifactPath.String(), nil)
+			artifactReader, err = util.FileOrURLReadCloser(context.WithoutCancel(ctx), props.ArtifactPath.String(), nil)
 			if err != nil {
 				return nil, fmt.Errorf("error reading artifact file: %w", err)
 			}
@@ -329,6 +329,7 @@ func (v V001Entry) CreateFromArtifactProperties(ctx context.Context, props types
 				return nil, fmt.Errorf("error opening artifact file: %w", err)
 			}
 		}
+		defer artifactReader.Close()
 		artifactBytes, err = io.ReadAll(artifactReader)
 		if err != nil {
 			return nil, fmt.Errorf("error reading artifact file: %w", err)

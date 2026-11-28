@@ -208,6 +208,12 @@ func (v *V001Entry) fetchExternalEntities(_ context.Context) (pki.PublicKey, pki
 	if v.RekordObj.Signature == nil || v.RekordObj.Signature.Format == nil {
 		return nil, nil, &types.InputValidationError{Err: errors.New("missing signature format")}
 	}
+	if v.RekordObj.Signature.Content == nil || len(*v.RekordObj.Signature.Content) == 0 {
+		return nil, nil, &types.InputValidationError{Err: errors.New("missing signature content")}
+	}
+	if v.RekordObj.Signature.PublicKey == nil || v.RekordObj.Signature.PublicKey.Content == nil || len(*v.RekordObj.Signature.PublicKey.Content) == 0 {
+		return nil, nil, &types.InputValidationError{Err: errors.New("missing public key content")}
+	}
 	if v.RekordObj.Data == nil {
 		return nil, nil, &types.InputValidationError{Err: errors.New("missing data")}
 	}
@@ -372,7 +378,10 @@ func (v V001Entry) CreateFromArtifactProperties(ctx context.Context, props types
 			return nil, errors.New("path to artifact file must be specified")
 		}
 		if props.ArtifactPath.IsAbs() {
-			artifactReader, err = util.FileOrURLReadCloser(ctx, props.ArtifactPath.String(), nil)
+			// Reading the artifact is a bounded, self-contained operation.
+			// Detach it from request cancellation so a client disconnect after
+			// the transfer has started does not reject a valid artifact.
+			artifactReader, err = util.FileOrURLReadCloser(context.WithoutCancel(ctx), props.ArtifactPath.String(), nil)
 			if err != nil {
 				return nil, fmt.Errorf("error reading artifact file: %w", err)
 			}
@@ -382,6 +391,7 @@ func (v V001Entry) CreateFromArtifactProperties(ctx context.Context, props types
 				return nil, fmt.Errorf("error opening artifact file: %w", err)
 			}
 		}
+		defer artifactReader.Close()
 		artifactBytes, err = io.ReadAll(artifactReader)
 		if err != nil {
 			return nil, fmt.Errorf("error reading artifact file: %w", err)

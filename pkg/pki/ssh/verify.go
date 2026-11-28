@@ -16,12 +16,16 @@
 package ssh
 
 import (
+	"errors"
 	"io"
 
 	"golang.org/x/crypto/ssh"
 )
 
 func Verify(message io.Reader, armoredSignature []byte, publicKey []byte) error {
+	if message == nil {
+		return errors.New("ssh signature verification requires a message reader")
+	}
 	decodedSignature, err := Decode(armoredSignature)
 	if err != nil {
 		return err

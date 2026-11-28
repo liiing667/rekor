@@ -72,6 +72,9 @@ func (s Signature) Verify(r io.Reader, k any, opts ...sigsig.VerifyOption) error
 		//lint:ignore ST1005 X509 is proper use of term
 		return errors.New("X509 signature has not been initialized")
 	}
+	if r == nil {
+		return errors.New("X509 signature verification requires a message reader")
+	}
 
 	key, ok := k.(*PublicKey)
 	if !ok || key == nil {

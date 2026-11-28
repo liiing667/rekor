@@ -264,6 +264,9 @@ func (s Signature) Verify(r io.Reader, k any, _ ...sigsig.VerifyOption) error {
 	if key == nil || len(key.key) == 0 {
 		return errors.New("PGP public key has not been initialized")
 	}
+	if r == nil {
+		return errors.New("PGP signature verification requires a message reader")
+	}
 
 	sigBody := s.signature
 	if s.isArmored {

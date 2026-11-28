@@ -46,6 +46,9 @@ type Signature struct {
 
 // NewSignature creates and validates an PKCS7 signature object
 func NewSignature(r io.Reader) (*Signature, error) {
+	if r == nil {
+		return nil, errors.New("PKCS7 signature reader cannot be nil")
+	}
 	b, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err
@@ -145,6 +148,9 @@ type PublicKey struct {
 
 // NewPublicKey implements the pki.PublicKey interface
 func NewPublicKey(r io.Reader) (*PublicKey, error) {
+	if r == nil {
+		return nil, errors.New("PKCS7 public key reader cannot be nil")
+	}
 	rawPub, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err
